@@ -44,33 +44,37 @@ from roi_cache import load_cache
 MAX_PCS = 237  # 17 subjects x 14 segments - 1: rank of the centred training data
 
 
-def with_pca(n_features: int, clf):
-    return make_pipeline(PCA(n_components=min(n_features, MAX_PCS)), clf)
+def with_pca(n_features: int, clf, max_pcs: int = MAX_PCS):
+    return make_pipeline(PCA(n_components=min(n_features, max_pcs)), clf)
 
 
-# Each entry: n_features -> fresh estimator (called once per fold).
+# Each entry: (n_features, max_pcs) -> fresh estimator (called once per fold).
+# max_pcs = n_training_samples - 1 (237 here; 118 for the 7-class split-half problems in Part 2B).
 MODELS = {
     "naive": {
-        "KNN1": lambda F: KNeighborsClassifier(n_neighbors=1),
-        "KNN2": lambda F: KNeighborsClassifier(n_neighbors=2),
-        "KNN3": lambda F: KNeighborsClassifier(n_neighbors=3),
-        "SVM": lambda F: SVC(kernel="linear"),  # multi-class via One-vs-One
-        "NB": lambda F: GaussianNB(),
-        "LDA": lambda F: LinearDiscriminantAnalysis(),  # default solver='svd'
-        "QDA": lambda F: QuadraticDiscriminantAnalysis(),  # default reg_param=0
+        "KNN1": lambda F, k=MAX_PCS: KNeighborsClassifier(n_neighbors=1),
+        "KNN2": lambda F, k=MAX_PCS: KNeighborsClassifier(n_neighbors=2),
+        "KNN3": lambda F, k=MAX_PCS: KNeighborsClassifier(n_neighbors=3),
+        "SVM": lambda F, k=MAX_PCS: SVC(kernel="linear"),  # multi-class via One-vs-One
+        "NB": lambda F, k=MAX_PCS: GaussianNB(),
+        "LDA": lambda F, k=MAX_PCS: LinearDiscriminantAnalysis(),  # default solver='svd'
+        "QDA": lambda F, k=MAX_PCS: QuadraticDiscriminantAnalysis(),  # default reg_param=0
     },
     "fixed": {
-        "KNN1": lambda F: with_pca(F, KNeighborsClassifier(n_neighbors=1)),
-        "KNN2": lambda F: with_pca(F, KNeighborsClassifier(n_neighbors=2)),
-        "KNN3": lambda F: with_pca(F, KNeighborsClassifier(n_neighbors=3)),
-        "SVM": lambda F: with_pca(F, SVC(kernel="linear")),
-        "NB": lambda F: with_pca(F, GaussianNB()),
-        "LDA": lambda F: with_pca(F, LinearDiscriminantAnalysis(
-            solver="lsqr", covariance_estimator=LedoitWolf())),
-        "QDA": lambda F: with_pca(F, QuadraticDiscriminantAnalysis(
-            solver="eigen", covariance_estimator=LedoitWolf())),
+        "KNN1": lambda F, k=MAX_PCS: with_pca(F, KNeighborsClassifier(n_neighbors=1), k),
+        "KNN2": lambda F, k=MAX_PCS: with_pca(F, KNeighborsClassifier(n_neighbors=2), k),
+        "KNN3": lambda F, k=MAX_PCS: with_pca(F, KNeighborsClassifier(n_neighbors=3), k),
+        "SVM": lambda F, k=MAX_PCS: with_pca(F, SVC(kernel="linear"), k),
+        "NB": lambda F, k=MAX_PCS: with_pca(F, GaussianNB(), k),
+        "LDA": lambda F, k=MAX_PCS: with_pca(F, LinearDiscriminantAnalysis(
+            solver="lsqr", covariance_estimator=LedoitWolf()), k),
+        "QDA": lambda F, k=MAX_PCS: with_pca(F, QuadraticDiscriminantAnalysis(
+            solver="eigen", covariance_estimator=LedoitWolf()), k),
     },
 }
+# Best variant per model from Part 2A (used for the main 2B figures).
+BEST_VARIANT = {"KNN1": "naive", "KNN2": "naive", "KNN3": "naive", "SVM": "naive",
+                "NB": "naive", "LDA": "fixed", "QDA": "fixed"}
 
 
 def run_one(label: str, roi_ts: np.ndarray, mode: str, variant: str) -> list[dict]:
