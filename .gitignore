@@ -1,0 +1,8 @@
+.venv/
+.DS_Store
+__pycache__/
+.ipynb_checkpoints/
+# Large data (~5GB) - download from the course Google Drive into data/
+data/story_selected_reg_wm_csf_hsd_last_half*/
+data/*.wav
+*.zip
