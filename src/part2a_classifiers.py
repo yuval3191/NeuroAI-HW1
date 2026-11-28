@@ -4,6 +4,17 @@ For each of the 52 ROIs and each classifier, LOSO accuracy (18 folds), mean and 
 
 Variants
   naive   sklearn defaults, no dimensionality reduction (baseline)
+  fixed   PCA inside every fold (fit on the 17 training subjects only) to
+          min(F, 237) components, which is lossless for 238 training samples, then:
+            LDA  pooled covariance shrunk with Ledoit-Wolf (amount estimated from training data)
+            QDA  each class covariance shrunk with Ledoit-Wolf (solver='eigen')
+          Ledoit-Wolf is applied to the PCA scores without per-component standardisation.
+          sklearn's shrinkage='auto' standardises first, which inflates the weak trailing
+          components and left LDA at chance in small ROIs and QDA still singular (pilot on 5 ROIs).
+          Nothing is tuned on the LOSO test folds.
+          For KNN and linear SVM a full-rank PCA cannot change predictions (distances to
+          training points shift by a constant; SVM weights lie in the data span), so they
+          double as a correctness check.
 
 Usage: python src/part2a_classifiers.py [--group half2] [--mode flatten] [--variant naive]
 """
@@ -19,7 +30,10 @@ from joblib import Parallel, delayed
 from scipy.stats import ttest_1samp
 from sklearn.discriminant_analysis import (LinearDiscriminantAnalysis,
                                            QuadraticDiscriminantAnalysis)
+from sklearn.covariance import LedoitWolf
+from sklearn.decomposition import PCA
 from sklearn.naive_bayes import GaussianNB
+from sklearn.pipeline import make_pipeline
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.svm import SVC
 
@@ -27,15 +41,34 @@ from data_utils import RESULTS
 from part1_data import CHANCE, SAMPLE_MODES, loso_evaluate, make_samples, segment_tensor
 from roi_cache import load_cache
 
+MAX_PCS = 237  # 17 subjects x 14 segments - 1: rank of the centred training data
+
+
+def with_pca(n_features: int, clf):
+    return make_pipeline(PCA(n_components=min(n_features, MAX_PCS)), clf)
+
+
+# Each entry: n_features -> fresh estimator (called once per fold).
 MODELS = {
     "naive": {
-        "KNN1": lambda: KNeighborsClassifier(n_neighbors=1),
-        "KNN2": lambda: KNeighborsClassifier(n_neighbors=2),
-        "KNN3": lambda: KNeighborsClassifier(n_neighbors=3),
-        "SVM": lambda: SVC(kernel="linear"),  # multi-class via One-vs-One
-        "NB": lambda: GaussianNB(),
-        "LDA": lambda: LinearDiscriminantAnalysis(),  # default solver='svd'
-        "QDA": lambda: QuadraticDiscriminantAnalysis(),  # default reg_param=0
+        "KNN1": lambda F: KNeighborsClassifier(n_neighbors=1),
+        "KNN2": lambda F: KNeighborsClassifier(n_neighbors=2),
+        "KNN3": lambda F: KNeighborsClassifier(n_neighbors=3),
+        "SVM": lambda F: SVC(kernel="linear"),  # multi-class via One-vs-One
+        "NB": lambda F: GaussianNB(),
+        "LDA": lambda F: LinearDiscriminantAnalysis(),  # default solver='svd'
+        "QDA": lambda F: QuadraticDiscriminantAnalysis(),  # default reg_param=0
+    },
+    "fixed": {
+        "KNN1": lambda F: with_pca(F, KNeighborsClassifier(n_neighbors=1)),
+        "KNN2": lambda F: with_pca(F, KNeighborsClassifier(n_neighbors=2)),
+        "KNN3": lambda F: with_pca(F, KNeighborsClassifier(n_neighbors=3)),
+        "SVM": lambda F: with_pca(F, SVC(kernel="linear")),
+        "NB": lambda F: with_pca(F, GaussianNB()),
+        "LDA": lambda F: with_pca(F, LinearDiscriminantAnalysis(
+            solver="lsqr", covariance_estimator=LedoitWolf())),
+        "QDA": lambda F: with_pca(F, QuadraticDiscriminantAnalysis(
+            solver="eigen", covariance_estimator=LedoitWolf())),
     },
 }
 
@@ -48,7 +81,7 @@ def run_one(label: str, roi_ts: np.ndarray, mode: str, variant: str) -> list[dic
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             try:
-                res = loso_evaluate(X, y, make_clf)
+                res = loso_evaluate(X, y, lambda: make_clf(X.shape[2]))
             except (np.linalg.LinAlgError, ValueError) as e:  # e.g. QDA with singular covariance
                 error = str(e).split(".")[0][:120]
                 res = {"acc": np.full(X.shape[0], np.nan), "mean": np.nan, "sem": np.nan}
