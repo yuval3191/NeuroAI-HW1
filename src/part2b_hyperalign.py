@@ -40,7 +40,8 @@ from part1_data import SAMPLE_MODES, loso_splits, make_samples, segment_tensor
 from part2a_classifiers import BEST_VARIANT, MODELS
 from roi_cache import load_cache
 
-HALF = 140
+HALF = 140  # TRs per story half
+# align on one half, decode the other half's 7 segments
 SPLITS = ({"align": slice(0, HALF), "segments": np.arange(7, 14)},
           {"align": slice(HALF, 2 * HALF), "segments": np.arange(0, 7)})
 CHANCE7 = 1 / 7
@@ -63,6 +64,9 @@ def build_template(aligns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def evaluate_roi(label: str, roi_ts: np.ndarray, mode: str, ks: tuple[int, ...] = (),
                  models_sel: str = "all") -> list[dict]:
+    """Anatomical, hyperaligned and top-k LOSO accuracies for one ROI, both half-splits.
+    Rotations use only the align half; the held-out subject never shapes the template.
+    """
     roi_ts = roi_ts.astype(np.float64)
     n_subj, _, n_vox = roi_ts.shape
     models = [(v, m, f) for v in MODELS for m, f in MODELS[v].items()
@@ -72,29 +76,36 @@ def evaluate_roi(label: str, roi_ts: np.ndarray, mode: str, ks: tuple[int, ...] 
     errors = {}
     for test, train in loso_splits(n_subj):
         for h, split in enumerate(SPLITS):
+            # template and rotations from the training subjects' align half only
             template, r_train = build_template(roi_ts[train][:, split["align"]])
             rot = np.empty((n_subj, n_vox, n_vox))
             rot[train] = r_train
+            # held-out subject: rotation from its own align half
             rot[test] = procrustes(roi_ts[test, split["align"]], template)
+            # map every subject (all TRs) into the common space
             aligned = roi_ts @ rot
             basis = np.linalg.svd(template, full_matrices=False)[2].T  # (V, rank) template PCs
             for space in spaces:
+                # anatomical = R is the identity
                 if space == "anatomical":
                     ts = roi_ts
                 elif space == "hyperaligned":
                     ts = aligned
                 else:
+                    # top-k: project onto the first k template components
                     ts = aligned @ basis[:, :min(int(space[7:]), basis.shape[1])]
                 X, y = make_samples(segment_tensor(ts), mode, split["segments"])
                 n_train = len(train) * len(y)
                 for variant, name, make_clf in models:
                     key = (space, variant, name)
+                    # skip models that already failed in this space
                     if key in errors:
                         continue
                     try:
                         with warnings.catch_warnings():
                             warnings.simplefilter("ignore")
                             clf = make_clf(X.shape[2], n_train - 1)
+                            # train on 17 subjects' decode half, test on the held-out one
                             clf.fit(X[train].reshape(-1, X.shape[2]), np.tile(y, len(train)))
                             acc[key][test, h] = np.mean(clf.predict(X[test]) == y)
                     except (np.linalg.LinAlgError, ValueError) as e:
@@ -102,6 +113,7 @@ def evaluate_roi(label: str, roi_ts: np.ndarray, mode: str, ks: tuple[int, ...] 
     rows = []
     for (space, variant, name), a in acc.items():
         err = errors.get((space, variant, name), "")
+        # fold accuracy = mean over the two half-splits
         fold = np.full(n_subj, np.nan) if err else a.mean(axis=1)
         rows.append({"roi": label, "n_voxels": n_vox, "space": space, "variant": variant, "model": name,
                      "mean": fold.mean(), "sem": fold.std(ddof=1) / np.sqrt(n_subj),
@@ -119,6 +131,7 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     for (variant, model), d in df.groupby(["variant", "model"], sort=False):
         piv = d.pivot_table(index="roi", columns="space", values="mean", dropna=False)
         for space in [c for c in piv.columns if c != "anatomical"]:
+            # each hyper space vs the anatomical baseline
             rows.append(compare(piv["anatomical"], piv[space]) | {"variant": variant, "model": model,
                                                                   "space": space})
     cols = ["variant", "model", "space"]
@@ -126,6 +139,7 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def compare(a: pd.Series, b: pd.Series) -> dict:
+    """Hyperaligned vs anatomical over ROIs: means, gain, Wilcoxon test and best ROI."""
     ok = a.notna() & b.notna()
     diff = (b[ok] - a[ok]).values
     return {"anatomical_mean": a.mean(), "hyper_mean": b.mean(),
@@ -137,10 +151,12 @@ def compare(a: pd.Series, b: pd.Series) -> dict:
 
 
 def best_config(df: pd.DataFrame) -> pd.DataFrame:
+    """Rows of the best 2A variant for each model."""
     return df[df["variant"] == df["model"].map(BEST_VARIANT)]
 
 
 def plot_overview(df: pd.DataFrame, out, title: str):
+    """Mean over ROIs and a per-ROI scatter, anatomical vs hyperaligned."""
     d = best_config(df[df["space"].isin(SPACES)])
     models = [m for m in BEST_VARIANT if m in set(d["model"])]
     fig, axes = plt.subplots(1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [1, 1.1]})
@@ -175,6 +191,7 @@ def plot_overview(df: pd.DataFrame, out, title: str):
 
 
 def plot_rois(df: pd.DataFrame, model: str, out, title: str):
+    """Per-ROI accuracy ± SEM for one model, anatomical vs hyperaligned."""
     d = df[(df["model"] == model) & (df["variant"] == BEST_VARIANT[model]) & df["space"].isin(SPACES)]
     rois = list(dict.fromkeys(df["roi"]))
     fig, ax = plt.subplots(figsize=(16, 4.5))
@@ -192,6 +209,7 @@ def plot_rois(df: pd.DataFrame, model: str, out, title: str):
 
 
 def plot_gain_heatmap(df: pd.DataFrame, out, title: str):
+    """ROI x model heatmap of hyperaligned minus anatomical accuracy."""
     d = best_config(df[df["space"].isin(SPACES)])
     piv = d.pivot_table(index="roi", columns=["model", "space"], values="mean", dropna=False)
     gain = (piv.xs("hyperaligned", axis=1, level="space") - piv.xs("anatomical", axis=1, level="space")) * 100
@@ -209,6 +227,7 @@ def plot_gain_heatmap(df: pd.DataFrame, out, title: str):
 
 
 def main():
+    """Run 2B over the selected ROIs and save results, summaries and figures."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--group", default="half2", choices=["half1", "half2"])
     ap.add_argument("--mode", default="flatten", choices=SAMPLE_MODES)

@@ -18,8 +18,8 @@ from typing import Callable
 
 import numpy as np
 
-N_SEGMENTS = 14
-SEG_LEN = 20
+N_SEGMENTS = 14  # classes
+SEG_LEN = 20  # TRs per segment (30 s)
 CHANCE = 1 / N_SEGMENTS
 SAMPLE_MODES = ("flatten", "mean")
 
@@ -41,16 +41,16 @@ def to_assignment_layout(tensor: np.ndarray) -> np.ndarray:
 def make_samples(tensor: np.ndarray, mode: str = "flatten",
                  segments: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(S, 14, 20, V) -> X (S, n_seg, F), y (n_seg,).
-
-    segments: subset of segment indices (e.g. 0..6 for the split-half problems in Part 2B);
-    labels are the original segment indices.
+    `segments` selects a subset (split-half in 2B); labels keep the original indices.
     """
     if segments is None:
         segments = np.arange(tensor.shape[1])
     blocks = tensor[:, segments]
     if mode == "flatten":
+        # one 20*V vector per segment
         X = blocks.reshape(blocks.shape[0], blocks.shape[1], -1)
     elif mode == "mean":
+        # average over the 20 TRs
         X = blocks.mean(axis=2)
     else:
         raise ValueError(f"mode must be one of {SAMPLE_MODES}")
@@ -65,18 +65,17 @@ def loso_splits(n_subjects: int):
 
 
 def loso_evaluate(X: np.ndarray, y: np.ndarray, make_clf: Callable) -> dict:
-    """Leave-one-subject-out accuracy.
-
-    X: (S, n_seg, F), y: (n_seg,). make_clf() returns a fresh sklearn-style estimator,
-    so nothing fitted in one fold can leak into another. Any scaling or PCA must live inside
-    the estimator (e.g. a Pipeline) so it is fit on training subjects only.
+    """LOSO accuracy with a fresh estimator per fold: X (S, n_seg, F), y (n_seg,).
+    Scaling or PCA must sit inside the estimator so it is fit on training subjects only.
     """
     n_subj, n_seg, _ = X.shape
     acc = np.empty(n_subj)
     pred = np.empty((n_subj, n_seg), dtype=y.dtype)
     for test, train in loso_splits(n_subj):
         clf = make_clf()
+        # train on all segments of the 17 training subjects
         clf.fit(X[train].reshape(-1, X.shape[-1]), np.tile(y, len(train)))
+        # predict each segment of the held-out subject
         pred[test] = clf.predict(X[test])
         acc[test] = np.mean(pred[test] == y)
     return {"acc": acc, "mean": acc.mean(), "sem": acc.std(ddof=1) / np.sqrt(n_subj), "pred": pred}
@@ -84,6 +83,9 @@ def loso_evaluate(X: np.ndarray, y: np.ndarray, make_clf: Callable) -> dict:
 
 # ---------- Sanity check ----------
 def sanity_check(group: str, roi_query: str = "A1_L"):
+    """Pipeline check on one ROI with 1-NN plus a shuffled-segment control.
+    Not part of the Part 2 benchmark.
+    """
     from sklearn.neighbors import KNeighborsClassifier
 
     from roi_cache import load_cache
@@ -94,9 +96,11 @@ def sanity_check(group: str, roi_query: str = "A1_L"):
     print(f"ROI {labels[k]}: cache {rois[k].shape} -> tensor {tensor.shape} "
           f"-> assignment layout {to_assignment_layout(tensor).shape}")
 
+    # TRs must map to the right segment and row
     seg0_tr1 = rois[k][0, 0]
     assert np.array_equal(tensor[0, 0, 0], seg0_tr1), "TR 1 must map to segment 1, row 1"
     assert np.array_equal(tensor[0, 13, 19], rois[k][0, 279]), "TR 280 must map to segment 14, row 20"
+    # every fold must hold out exactly one subject
     for test, train in loso_splits(len(subjects)):
         assert test not in train and len(train) == len(subjects) - 1
 
@@ -104,8 +108,7 @@ def sanity_check(group: str, roi_query: str = "A1_L"):
     for mode in SAMPLE_MODES:
         X, y = make_samples(tensor, mode)
         res = loso_evaluate(X, y, lambda: KNeighborsClassifier(1))
-        # Control: shuffle segment order independently per subject, which breaks the
-        # cross-subject correspondence (a common permutation would only rename classes).
+        # control: shuffle segments per subject, breaking cross-subject correspondence
         X_shuf = np.stack([x[rng.permutation(len(y))] for x in X])
         shuffled = loso_evaluate(X_shuf, y, lambda: KNeighborsClassifier(1))
         print(f"  {mode:8s} X={X.shape}  1-NN LOSO acc = {res['mean']:.3f} ± {res['sem']:.3f} (SEM)"
