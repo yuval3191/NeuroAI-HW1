@@ -35,21 +35,23 @@ from data_utils import (RESULTS, SIGNAL_THRESHOLD, TEMPLATE, VOL_SHAPE, load_roi
                         roi_timecourse, subject_files, zscore)
 from roi_cache import roi_label
 
-EXTRA_SEED = "38_PREC_L"
+EXTRA_SEED = "38_PREC_L"  # higher-order (DMN) comparison seed
 N_TOP = 3
 
 
 def select_seeds(group: str) -> list[str]:
+    """Top 3 ROIs by LDA (ties broken by the mean over models) plus the PREC_L comparison seed."""
     ranking = pd.read_csv(RESULTS / "part2a" / group / "flatten_fixed" / "roi_ranking.csv")
     top = ranking.sort_values(["LDA", "mean_over_models"], ascending=False)["roi"].head(N_TOP).tolist()
     return top + ([EXTRA_SEED] if EXTRA_SEED not in top else [])
 
 
 def load_group(group: str, seed_labels: list[str]):
-    """Returns Z (S, T, Vb) z-scored brain voxels, seeds (S, n_seeds, T), brain mask (V,)."""
+    """Returns z-scored brain voxels Z (S, T, Vb), seeds (S, n_seeds, T), mask (V,), subject names."""
     rois = {roi_label(k, n): idx for k, (n, idx) in enumerate(load_rois())}
     files = subject_files(group)
     datas = [load_subject(f) for f in files]
+    # voxels in-brain and non-constant in all subjects
     mask = np.all([(d.mean(1) > SIGNAL_THRESHOLD) & (d.std(1) > 0) for d in datas], axis=0)
     seeds = np.stack([[roi_timecourse(d, rois[s]) for s in seed_labels] for d in datas])
     Z = np.stack([zscore(d[mask], axis=1).T.astype(np.float32) for d in datas])
@@ -59,11 +61,13 @@ def load_group(group: str, seed_labels: list[str]):
 def leave_one_out_means(Z: np.ndarray) -> np.ndarray:
     """(S, T, V) -> z-scored mean of the other S-1 subjects for every subject."""
     total = Z.sum(axis=0)
+    # subtract each subject from the total to get the others' mean
     return np.stack([zscore((total - z) / (len(Z) - 1), axis=0).astype(np.float32) for z in Z])
 
 
 def corr_maps(targets: np.ndarray, seeds: np.ndarray) -> np.ndarray:
     """targets (S, T, V) z-scored, seeds (S, T, n) z-scored -> per-subject r (S, n, V)."""
+    # mean product of z-scores = Pearson r
     return np.einsum("stv,stn->snv", targets, seeds) / targets.shape[1]
 
 
@@ -71,6 +75,7 @@ def phase_randomize(x: np.ndarray, rng, n: int) -> np.ndarray:
     """x (T,) -> (T, n) surrogates with the same amplitude spectrum, z-scored."""
     f = np.fft.rfft(x)
     phases = rng.uniform(0, 2 * np.pi, (n, len(f)))
+    # keep the DC term (and Nyquist below) real
     phases[:, 0] = 0
     if len(x) % 2 == 0:
         phases[:, -1] = 0
@@ -86,13 +91,16 @@ def null_threshold(targets: np.ndarray, seeds: np.ndarray, rng, n_null: int, bat
         maxima = []
         for b in range(0, n_null, batch):
             nb = min(batch, n_null - b)
+            # group map for a batch of surrogate seeds
             group = sum(targets[s].T @ phase_randomize(seeds[s, k], rng, nb) for s in range(S)) / (S * T)
+            # FWE statistic: max |r| over voxels
             maxima.append(np.abs(group).max(axis=0))
         thr.append(np.percentile(np.concatenate(maxima), 95))
     return np.array(thr)
 
 
 def to_volume(values: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Brain-voxel values -> 61x73x61 volume (Fortran order, zeros outside the mask)."""
     flat = np.zeros(mask.size, dtype=np.float32)
     flat[mask] = values
     return flat.reshape(VOL_SHAPE, order="F")
@@ -110,6 +118,7 @@ def roi_profile(maps: dict, mask: np.ndarray) -> pd.DataFrame:
 
 
 def seed_centroid(seed: str, affine) -> tuple:
+    """Seed ROI centre in MNI mm, used for the orthogonal view."""
     idx = next(i for k, (n, i) in enumerate(load_rois()) if roi_label(k, n) == seed)
     ijk = np.array(np.unravel_index(idx, VOL_SHAPE, order="F"))
     return tuple(nib.affines.apply_affine(affine, ijk.mean(axis=1)))
@@ -125,6 +134,7 @@ def plot_seed(seed: str, vols: dict, thr: dict, affine, out):
     fig = plt.figure(figsize=(18, 7))
     for row, kind in enumerate(("FC", "ISFC")):
         img = nib.Nifti1Image(vols[kind], affine)
+        # colour scale: 99.9th percentile, at least just above the threshold
         vmax = max(float(np.percentile(np.abs(vols[kind][vols[kind] != 0]), 99.9)), thr[kind] * 1.01)
         y0 = 0.52 - row * 0.5
         kw = dict(bg_img=bg, threshold=thr[kind], vmax=vmax, cmap="cold_hot", figure=fig, black_bg=False)
@@ -136,6 +146,7 @@ def plot_seed(seed: str, vols: dict, thr: dict, affine, out):
     plt.close(fig)
 
 
+# first matching pattern wins; "." catches the rest
 ROI_GROUPS = (("auditory (A1/AUB)", r"A1|AUB", "tab:blue"),
               ("language (STG/STS/TPJ/MTG/TP)", r"STG|STS|TPJ|MTG|miTG|TP_", "tab:green"),
               ("DMN posterior (PREC/IPL/PG)", r"PREC|IPL|PG", "tab:red"),
@@ -143,6 +154,7 @@ ROI_GROUPS = (("auditory (A1/AUB)", r"A1|AUB", "tab:blue"),
 
 
 def roi_group(label: str) -> tuple[str, str]:
+    """Functional group name and colour for an ROI label."""
     import re
     return next((g, c) for g, pat, c in ROI_GROUPS if re.search(pat, label))
 
@@ -170,6 +182,7 @@ def plot_roi_profiles(profile: pd.DataFrame, seeds: list[str], out):
 
 
 def main():
+    """Compute FC and ISFC maps, FWE thresholds, NIfTIs, figures and summaries for each seed."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--group", default="half2", choices=["half1", "half2"])
     ap.add_argument("--n-null", type=int, default=1000)
@@ -186,6 +199,7 @@ def main():
     seeds_t = seeds.transpose(0, 2, 1)  # (S, T, n)
     loo = leave_one_out_means(Z)
 
+    # FC uses the subject's own data, ISFC the mean of the others
     targets = {"FC": Z, "ISFC": loo}
     group_maps, thresholds, summary = {}, {}, []
     for kind, tgt in targets.items():

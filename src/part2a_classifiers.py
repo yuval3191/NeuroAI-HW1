@@ -45,11 +45,12 @@ MAX_PCS = 237  # 17 subjects x 14 segments - 1: rank of the centred training dat
 
 
 def with_pca(n_features: int, clf, max_pcs: int = MAX_PCS):
+    """Pipeline: in-fold PCA to min(F, max_pcs) components, then the classifier."""
     return make_pipeline(PCA(n_components=min(n_features, max_pcs)), clf)
 
 
-# Each entry: (n_features, max_pcs) -> fresh estimator (called once per fold).
-# max_pcs = n_training_samples - 1 (237 here; 118 for the 7-class split-half problems in Part 2B).
+# Each entry: (n_features, max_pcs) -> fresh estimator, called once per fold.
+# max_pcs = n_train - 1: 237 here, 118 in the Part 2B split-half problems.
 MODELS = {
     "naive": {
         "KNN1": lambda F, k=MAX_PCS: KNeighborsClassifier(n_neighbors=1),
@@ -78,10 +79,14 @@ BEST_VARIANT = {"KNN1": "naive", "KNN2": "naive", "KNN3": "naive", "SVM": "naive
 
 
 def run_one(label: str, roi_ts: np.ndarray, mode: str, variant: str) -> list[dict]:
+    """LOSO results of every model of one variant on one ROI.
+    Failed fits are recorded as NaN with the error message.
+    """
     X, y = make_samples(segment_tensor(roi_ts), mode)
     rows = []
     for name, make_clf in MODELS[variant].items():
         error = ""
+        # record warnings (e.g. collinear variables) per model
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             try:
@@ -90,6 +95,7 @@ def run_one(label: str, roi_ts: np.ndarray, mode: str, variant: str) -> list[dic
                 error = str(e).split(".")[0][:120]
                 res = {"acc": np.full(X.shape[0], np.nan), "mean": np.nan, "sem": np.nan}
         msgs = sorted({str(w.message).split("\n")[0][:80] for w in caught})
+        # one-sided t-test of the 18 fold accuracies vs chance
         p = np.nan if error else ttest_1samp(res["acc"], CHANCE, alternative="greater").pvalue
         rows.append({"roi": label, "n_voxels": roi_ts.shape[2], "n_features": X.shape[2],
                      "model": name, "mean": res["mean"], "sem": res["sem"], "p_vs_chance": p,
@@ -100,6 +106,7 @@ def run_one(label: str, roi_ts: np.ndarray, mode: str, variant: str) -> list[dic
 
 
 def plot_bars(df: pd.DataFrame, out, title: str):
+    """Accuracy ± SEM over the 52 ROIs, one panel per model, with the chance line."""
     models = list(df["model"].unique())
     rois = list(dict.fromkeys(df["roi"]))
     fig, axes = plt.subplots(len(models), 1, figsize=(16, 2.6 * len(models)), sharex=True, sharey=True)
@@ -119,6 +126,7 @@ def plot_bars(df: pd.DataFrame, out, title: str):
 
 
 def plot_heatmap(df: pd.DataFrame, out, title: str):
+    """ROI x model accuracy heatmap."""
     piv = df.pivot(index="roi", columns="model", values="mean").loc[list(dict.fromkeys(df["roi"]))]
     piv = piv[list(df["model"].unique())] * 100
     fig, ax = plt.subplots(figsize=(6, 13))
@@ -133,6 +141,7 @@ def plot_heatmap(df: pd.DataFrame, out, title: str):
 
 
 def main():
+    """Run the 2A benchmark over all ROIs and save results, figures and summaries."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--group", default="half2", choices=["half1", "half2"])
     ap.add_argument("--mode", default="flatten", choices=SAMPLE_MODES)
@@ -143,6 +152,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     labels, rois, _ = load_cache(args.group)
+    # one job per ROI
     rows = Parallel(n_jobs=args.jobs, verbose=5)(
         delayed(run_one)(l, r, args.mode, args.variant) for l, r in zip(labels, rois))
     df = pd.DataFrame([r for rr in rows for r in rr])
@@ -159,6 +169,7 @@ def main():
         rois_failed=("failed", "sum"),
         rois_with_warnings=("n_warnings", lambda n: int((n > 0).sum())))
     summary.to_csv(out_dir / "summary_by_model.csv")
+    # ROI ranking by mean over models (Part 3 seeds come from here)
     top = (df.pivot(index="roi", columns="model", values="mean")
              .assign(mean_over_models=lambda d: d.mean(axis=1))
              .sort_values("mean_over_models", ascending=False))
