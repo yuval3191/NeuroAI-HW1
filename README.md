@@ -1,6 +1,6 @@
 # NeuroAI Homework 1: Brain State Decoding and FC / ISFC
 
-Code for Homework 1 of NeuroAI (course 2700759, Fall 2026): decoding story segments from fMRI, hyperalignment, and FC vs ISFC maps.
+Code for Homework 1 of NeuroAI: decoding story segments from fMRI, hyperalignment, and FC vs ISFC maps.
 Dataset: 18 subjects listening to the 7-minute "Pieman" story (TR = 1.5 s, 280 TRs).
 
 ## Setup
@@ -10,7 +10,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Download the course data and place it in `data/` like this:
+Download the data and place it in `data/` like this:
 
 ```
 data/
@@ -20,25 +20,25 @@ data/
 └── group2_all_52rois.voi                       52 ROIs
 ```
 
-All analyses use the subject group in `..._half2`, the group that the course's example subject and helper scripts point to.
+All analyses use the subject group in `..._half2`.
 Every script takes `--group half1|half2` (default `half2`).
 
 ## Running
 
-Run from the repository root, in this order. Run times are approximate, on a laptop.
+Run from the repository root, in this order.
 
-| Step | Command | What it does | Time |
-|---|---|---|---|
-| Task 0 | `.venv/bin/python src/task0_a1_alignment.py` | A1 BOLD vs audio envelope: lagged correlation, null tests, HRF version | ~1 min |
-| Part 1 | `.venv/bin/python src/roi_cache.py` | Extracts the 52 ROI time series once; all later steps read this cache | ~1 min |
-| Part 1 check | `.venv/bin/python src/part1_data.py` | Optional: tensor layout and LOSO sanity check (1-NN on A1_L) | seconds |
-| Part 2A | `.venv/bin/python src/part2a_classifiers.py --mode flatten --variant naive` | Benchmark of all classifiers over 52 ROIs | ~30 s |
-| | `... --mode flatten --variant fixed` | Same with in-fold PCA and Ledoit-Wolf LDA/QDA | ~30 s |
-| | `... --mode mean --variant naive` and `... --mode mean --variant fixed` | Comparison with time-averaged samples | ~30 s each |
-| | `.venv/bin/python src/part2a_compare.py flatten_naive flatten_fixed` | Comparison figure and table for any runs | seconds |
-| Part 2B | `OMP_NUM_THREADS=1 .venv/bin/python src/part2b_hyperalign.py --mode flatten --ks 10,20,50,100` | Hyperalignment vs anatomical baseline, plus top-k common space | tens of minutes |
-| | `... --mode mean --ks 10,20,50,100` | Same with time-averaged samples | tens of minutes |
-| Part 3 | `.venv/bin/python src/part3_connectivity.py` | FC and ISFC maps for the top 3 ROIs + PREC_L | ~1–2 min |
+| Step | Command | What it does |
+|---|---|---|
+| Task 0 | `.venv/bin/python src/task0_a1_alignment.py` | A1 BOLD vs audio envelope: lagged correlation, null tests, HRF version |
+| Part 1 | `.venv/bin/python src/roi_cache.py` | Extracts the 52 ROI time series once; all later steps read this cache |
+| Part 1 check | `.venv/bin/python src/part1_data.py` | Optional: tensor layout and LOSO sanity check (1-NN on A1_L) |
+| Part 2A | `.venv/bin/python src/part2a_classifiers.py --mode flatten --variant naive` | Benchmark of all classifiers over 52 ROIs |
+| | `... --mode flatten --variant fixed` | Same with in-fold PCA and Ledoit-Wolf LDA/QDA |
+| | `... --mode mean --variant naive` and `... --mode mean --variant fixed` | Comparison with time-averaged samples |
+| | `.venv/bin/python src/part2a_compare.py flatten_naive flatten_fixed` | Comparison figure and table for any runs |
+| Part 2B | `OMP_NUM_THREADS=1 .venv/bin/python src/part2b_hyperalign.py --mode flatten --ks 10,20,50,100` | Hyperalignment vs anatomical baseline, plus top-k common space |
+| | `... --mode mean --ks 10,20,50,100` | Same with time-averaged samples |
+| Part 3 | `.venv/bin/python src/part3_connectivity.py` | FC and ISFC maps for the top 3 ROIs + PREC_L |
 
 Part 3 reads the ROI ranking written by the Part 2A `flatten fixed` run, so run that first.
 `OMP_NUM_THREADS=1` stops numpy from competing with the ROI-level parallelism in Part 2B.
