@@ -1,4 +1,4 @@
-"""Compare Part 2A runs, e.g. flatten_naive vs flatten_fixed.
+"""Compare Part 2A benchmark variants (e.g. flatten_naive vs flatten_fixed).
 
 Usage: python src/part2a_compare.py flatten_naive flatten_fixed [--group half2]
 """
@@ -16,11 +16,12 @@ from part1_data import CHANCE
 
 
 def load(group: str, run: str) -> pd.DataFrame:
+    """Per-ROI results of one 2A run, tagged with its name."""
     return pd.read_csv(RESULTS / "part2a" / group / run / "results.csv").assign(run=run)
 
 
 def summary_table(df: pd.DataFrame, runs: list[str]) -> pd.DataFrame:
-    """Per model: mean accuracy per run and last-vs-first gain over ROIs (Wilcoxon)."""
+    """Per model: mean accuracy and failures per run, and last-vs-first gain with a Wilcoxon test."""
     piv = df.pivot_table(index=["model", "roi"], columns="run", values="mean")[runs]
     rows = []
     for model, d in piv.groupby(level="model", sort=False):
@@ -29,6 +30,7 @@ def summary_table(df: pd.DataFrame, runs: list[str]) -> pd.DataFrame:
             row[f"{r}_mean"] = d[r].mean()
             row[f"{r}_failed"] = int(d[r].isna().sum())
         a, b = d[runs[0]], d[runs[-1]]
+        # compare only ROIs where both runs fitted
         ok = a.notna() & b.notna()
         row["delta_mean"] = (b[ok] - a[ok]).mean() if ok.any() else np.nan
         row["rois_improved"] = int((b[ok] > a[ok]).sum())
@@ -39,6 +41,7 @@ def summary_table(df: pd.DataFrame, runs: list[str]) -> pd.DataFrame:
 
 
 def plot(df: pd.DataFrame, runs: list[str], out):
+    """Mean over ROIs per run, and a per-ROI scatter of the first vs last run."""
     models = list(df["model"].unique())
     fig, axes = plt.subplots(1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [1.2, 1]})
     ax = axes[0]
@@ -49,7 +52,7 @@ def plot(df: pd.DataFrame, runs: list[str], out):
         x = np.arange(len(models)) + (i - (len(runs) - 1) / 2) * w
         ax.bar(x, m * 100, w, yerr=s * 100, capsize=3, label=r)
         for xi, (mi, n_fail) in enumerate(zip(m, d.apply(lambda v: v.isna().sum()).reindex(models))):
-            # model failed in every ROI
+            # mark models that failed in every ROI
             if n_fail == d.size().reindex(models).iloc[xi]:
                 ax.text(x[xi], 1.5, "failed", rotation=90, ha="center", fontsize=8, color="tab:red")
     ax.axhline(CHANCE * 100, color="k", ls="--", lw=1)
@@ -62,7 +65,8 @@ def plot(df: pd.DataFrame, runs: list[str], out):
     lim = [0, np.nanmax(piv.values) * 100 + 5]
     for model in models:
         d = piv.loc[model]
-        a = d[runs[0]].fillna(0) * 100  # failed fits drawn at x = 0
+        # failed fits are drawn at x = 0
+        a = d[runs[0]].fillna(0) * 100
         ax.scatter(a, d[runs[-1]] * 100, s=14, label=model + (" (x=0: failed)" if d[runs[0]].isna().all() else ""))
     ax.plot(lim, lim, "k-", lw=0.5)
     ax.axhline(CHANCE * 100, color="gray", ls="--", lw=0.8)
@@ -76,6 +80,7 @@ def plot(df: pd.DataFrame, runs: list[str], out):
 
 
 def main():
+    """Compare 2A runs and save a table and a figure."""
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--group", default="half2")
